@@ -19,7 +19,7 @@ API_YOTA = "https://yota-warp-self.vercel.app/api/generate"
 
 # TARGET_TOTAL = 50
 TARGET_AWG = 40
-TARGET_YOTA = 20
+TARGET_YOTA = 1
 
 REQUEST_DELAY = 5
 RETRY_DELAY = 15
@@ -40,7 +40,8 @@ USER_AGENT = (
 )
 
 # ==================== РАЗНООБРАЗИЕ ====================
-AWG_MODES = ["legacy", "awg2", "awg3", "awg31"]
+# AWG_MODES = ["legacy", "awg2", "awg3", "awg31"]
+AWG_MODES = ["awg31"]
 
 # WARP_PORTS = [
 #     2408, 500, 1701, 4500,
