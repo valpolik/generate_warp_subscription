@@ -21,7 +21,7 @@ API_YOTA = "https://yota-warp-self.vercel.app/api/generate"
 TARGET_AWG = 40
 TARGET_YOTA = 20
 
-REQUEST_DELAY = 10
+REQUEST_DELAY = 5
 RETRY_DELAY = 15
 RATE_LIMIT_BASE_DELAY = 20
 MAX_BACKOFF = 300
