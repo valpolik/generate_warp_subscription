@@ -117,7 +117,7 @@ def random_yota_params():
         "mtu": str(random.choice(YOTA_MTU)),
         "allowed_ips": random.choice(YOTA_ALLOWED_IPS),
         "keepalive": str(random.choice(YOTA_KEEPALIVE)),
-        "amnezia": random.choice(["true", "false"]),
+        "amnezia": random.choice(["true", "true"]),
     }
 
 
