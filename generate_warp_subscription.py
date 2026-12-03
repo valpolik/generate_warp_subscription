@@ -17,9 +17,9 @@ import zipfile
 API_AWG = "https://awgconfig.com/api/warp"
 API_YOTA = "https://yota-warp-self.vercel.app/api/generate"
 
-TARGET_TOTAL = 50
-TARGET_AWG = TARGET_TOTAL // 2
-TARGET_YOTA = TARGET_TOTAL - TARGET_AWG
+# TARGET_TOTAL = 50
+TARGET_AWG = 40
+TARGET_YOTA = 20
 
 REQUEST_DELAY = 10
 RETRY_DELAY = 15
@@ -42,17 +42,19 @@ USER_AGENT = (
 # ==================== РАЗНООБРАЗИЕ ====================
 AWG_MODES = ["legacy", "awg2", "awg3", "awg31"]
 
-WARP_PORTS = [
-    2408, 500, 1701, 4500,
-    880, 8854, 2506, 2371, 4233,
-    854, 859, 864, 878, 890, 891,
-    903, 908, 928, 934, 939, 942,
-    1002, 1010, 1070, 1180, 1387,
-    1843, 3138, 3476, 8319, 8886,
-]
+# WARP_PORTS = [
+#     2408, 500, 1701, 4500,
+#     880, 8854, 2506, 2371, 4233,
+#     854, 859, 864, 878, 890, 891,
+#     903, 908, 928, 934, 939, 942,
+#     1002, 1010, 1070, 1180, 1387,
+#     1843, 3138, 3476, 8319, 8886,
+# ]
+
+WARP_PORTS = [2408, 500, 1701, 4500, 880, 8854]
 
 CPS_MODES = ["auto", "static", "sip", "stun", "quic", "dns", "dtls"]
-ENDPOINT_MODES = ["hostname", "lab"]
+ENDPOINT_MODES = ["hostname", "lab", "lab", "lab", "lab", "lab"]
 
 KEEPALIVE_RANGES = ["25", "25-35", "15-25", "30-40"]
 PADDING_RANGES = ["10-100", "20-80", "30-90", "off"]
