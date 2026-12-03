@@ -23,7 +23,7 @@ API_YOTA = "https://yota-warp-self.vercel.app/api/generate"
 
 # TARGET_TOTAL = 50                       # общая цель
 # TARGET_AWG = TARGET_TOTAL // 2          # сколько просим у первого сервиса
-TARGET_AWG = 50          # сколько просим у первого сервиса
+TARGET_AWG = 40          # сколько просим у первого сервиса
 # TARGET_YOTA = TARGET_TOTAL - TARGET_AWG # остаток — у второго
 TARGET_YOTA = 20 # остаток — у второго
 
