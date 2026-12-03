@@ -2,9 +2,11 @@
 """
 Генератор максимально разнообразной подписки AmneziaWG для WARP.
 AmneziaWG используется ВСЕГДА (принудительно).
+Строгая валидация приватного ключа и endpoint отсеивает невалидные конфиги.
 """
 
 import base64
+import ipaddress
 import json
 import random
 import re
@@ -19,10 +21,10 @@ API_AWG = "https://awgconfig.com/api/warp"
 API_YOTA = "https://yota-warp-self.vercel.app/api/generate"
 
 TARGET_TOTAL = 20
-REQUEST_DELAY = 10          # пауза между успешными запросами
-RETRY_DELAY = 15            # пауза после обычной неудачи (не 429)
-RATE_LIMIT_BASE_DELAY = 20  # базовая пауза при 429 (растёт экспоненциально)
-MAX_BACKOFF = 300           # потолок паузы (5 минут)
+REQUEST_DELAY = 10
+RETRY_DELAY = 15
+RATE_LIMIT_BASE_DELAY = 20
+MAX_BACKOFF = 300
 MAX_CONSECUTIVE_FAILURES = 5
 MAX_RATE_LIMIT_HITS = 8
 MAX_ATTEMPTS = 80
@@ -38,32 +40,21 @@ USER_AGENT = (
 )
 
 # ==================== РАЗНООБРАЗИЕ ====================
-# AmneziaWG-режимы (все включают обфускацию)
 AWG_MODES = ["legacy", "awg2", "awg3", "awg31"]
 
-# Полный спектр портов: официальные + продвинутые нестандартные
-
-# WARP_PORTS = [2408, 500, 4500, 1701, 1701, 1701, 500, 854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942, 943, 945, 946, 955, 968, 987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1701, 1843, 2371, 2408, 2506, 3138, 3476, 3581, 3854, 4177, 4198, 4233, 4500, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742, 8854, 8886]
-
-# WARP_PORTS = [
-#     2408, 500, 1701, 4500,          # официальные
-#     880, 8854, 2506, 2371, 4233,    # популярные нестандартные
-#     854, 859, 864, 878, 890, 891,   # расширенный спектр
-#     903, 908, 928, 934, 939, 942,
-#     1002, 1010, 1070, 1180, 1387,
-#     1843, 3138, 3476, 8319, 8886,
-# ]
-
 WARP_PORTS = [
-    2408, 500, 1701, 4500,          # официальные
-    880, 8854,    # популярные нестандартные
+    2408, 500, 1701, 4500,
+    880, 8854, 2506, 2371, 4233,
+    854, 859, 864, 878, 890, 891,
+    903, 908, 928, 934, 939, 942,
+    1002, 1010, 1070, 1180, 1387,
+    1843, 3138, 3476, 8319, 8886,
 ]
 
 CPS_MODES = ["auto", "static", "sip", "stun", "quic", "dns", "dtls"]
-ENDPOINT_MODES = ["hostname", "lab", "lab", "lab", "lab", "lab"]
+ENDPOINT_MODES = ["hostname", "lab"]
 
-# Диапазоны таймингов AWG 3.x
-KEEPALIVE_RANGES = ["15", "20", "25", "25-35", "15-25", "30-40"]
+KEEPALIVE_RANGES = ["25", "25-35", "15-25", "30-40"]
 PADDING_RANGES = ["10-100", "20-80", "30-90", "off"]
 REKEY_AFTER = ["100-120", "90-110", "110-130"]
 REKEY_TIMEOUT = ["3-7", "4-8", "2-6"]
@@ -71,14 +62,15 @@ REJECT_AFTER = ["150-180", "160-190", "140-170"]
 KEEPALIVE_TIMEOUT = ["5-15", "6-16", "4-14"]
 MAX_HANDSHAKE = ["15-20", "10-15", "12-18"]
 
-# Параметры yota-warp (amnezia всегда true)
 YOTA_DNS = ["1.1.1.1", "8.8.8.8", "1.1.1.1,1.0.0.1", "9.9.9.9"]
 YOTA_MTU = [1280, 1360, 1420]
 YOTA_ALLOWED_IPS = ["0.0.0.0/0", "0.0.0.0/0,::/0"]
 YOTA_KEEPALIVE = [25, 30, 35, 40]
 
-# ==================== ВАЛИДАЦИЯ КЛЮЧЕЙ ====================
-WG_PRIVKEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$")
+# ==================== ВАЛИДАЦИЯ ====================
+# Полное регулярное выражение base64 (44 символа для WireGuard-ключа)
+BASE64_RE = re.compile(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
+
 ALLOWED_CPS_TAGS = {"b", "r", "rc", "rd", "dz", "t", "d", "ds"}
 CPS_QUERY_KEYS = [
     "i1", "i2", "i3", "i4", "i5", "jc", "jmin", "jmax",
@@ -89,9 +81,39 @@ CPS_QUERY_KEYS = [
 ]
 
 
-# ==================== УТИЛИТЫ ПАРСИНГА ====================
+def is_valid_private_key(key: str) -> bool:
+    """Строгая проверка приватного ключа WireGuard/AmneziaWG."""
+    key = (key or "").strip().strip('"').strip("'")
+    return len(key) == 44 and key.endswith("=") and bool(BASE64_RE.fullmatch(key))
+
+
+def is_valid_endpoint(endpoint: str) -> bool:
+    """Проверяет, что endpoint — валидный IP:port или домен:port."""
+    if not endpoint or ":" not in endpoint:
+        return False
+    host, _, port = endpoint.rpartition(":")
+    if not port.isdigit() or not (1 <= int(port) <= 65535):
+        return False
+    host_clean = host.strip("[]")
+    try:
+        ipaddress.ip_address(host_clean)
+        return True
+    except ValueError:
+        pass
+    # Допускаем только домены с точкой (engage.cloudflareclient.com)
+    return "." in host_clean and not host_clean.startswith(".") and not host_clean.endswith(".")
+
+
+def is_valid_config(conf_text: str) -> bool:
+    """Полная проверка конфига перед записью в файлы."""
+    if not all(x in conf_text for x in ("[Interface]", "[Peer]", "PrivateKey", "PublicKey")):
+        return False
+    iface, peer = parse_conf(conf_text)
+    return is_valid_private_key(iface.get("privatekey", "")) and is_valid_endpoint(peer.get("endpoint", ""))
+
+
+# ==================== ПАРСИНГ ====================
 def parse_conf(conf_text: str) -> tuple[dict, dict]:
-    """Разбирает .conf на секции Interface и Peer."""
     iface, peer = {}, {}
     section = None
     for line in conf_text.splitlines():
@@ -109,7 +131,6 @@ def parse_conf(conf_text: str) -> tuple[dict, dict]:
 
 
 def sanitize_cps_tag(value: str) -> str:
-    """Приводит I1–I5 к допустимому виду."""
     if not value:
         return value
     value = value.strip()
@@ -131,20 +152,17 @@ def sanitize_cps_tag(value: str) -> str:
 
 
 def conf_to_awg_link(conf_text: str) -> str | None:
-    """Собирает awg:// ссылку из .conf, если ключ и endpoint валидны."""
-    iface, peer = parse_conf(conf_text)
-    priv = iface.get("privatekey", "").strip().strip('"').strip("'")
-    endpoint = peer.get("endpoint")
-    if not priv or not endpoint or not WG_PRIVKEY_RE.fullmatch(priv):
+    if not is_valid_config(conf_text):
         return None
+    iface, peer = parse_conf(conf_text)
+    priv = iface["privatekey"].strip().strip('"').strip("'")
+    endpoint = peer["endpoint"]
 
     if endpoint.startswith("["):
         host, _, port = endpoint.partition("]:")
         host = host.lstrip("[")
     else:
         host, _, port = endpoint.partition(":")
-    if not host or not port.isdigit() or not (1 <= int(port) <= 65535):
-        return None
 
     query = {}
     if peer.get("publickey"):
@@ -164,7 +182,6 @@ def conf_to_awg_link(conf_text: str) -> str | None:
 
 # ==================== ГЕНЕРАЦИЯ ПАРАМЕТРОВ ====================
 def params_awgconfig() -> dict:
-    """Случайная комбинация для awgconfig.com (AmneziaWG всегда)."""
     mode = random.choice(AWG_MODES)
     params = {
         "mode": mode,
@@ -177,7 +194,6 @@ def params_awgconfig() -> dict:
     profile = random.choice([None, "mobile", "router"])
     if profile:
         params[profile] = "1"
-
     if mode in ("awg3", "awg31"):
         params["contentPaddingAddition"] = random.choice(PADDING_RANGES)
         params["rekeyAfterTime"] = random.choice(REKEY_AFTER)
@@ -189,19 +205,17 @@ def params_awgconfig() -> dict:
 
 
 def params_yota() -> dict:
-    """Случайная комбинация для yota-warp (amnezia=true принудительно)."""
     return {
         "dns": random.choice(YOTA_DNS),
         "mtu": str(random.choice(YOTA_MTU)),
         "allowed_ips": random.choice(YOTA_ALLOWED_IPS),
         "keepalive": str(random.choice(YOTA_KEEPALIVE)),
-        "amnezia": "true",          # всегда AmneziaWG
+        "amnezia": "true",
     }
 
 
-# ==================== ЗАПРОСЫ К API ====================
+# ==================== ЗАПРОСЫ ====================
 def extract_configs(resp: dict) -> list[str]:
-    """Извлекает все .conf из ответа любого поддерживаемого API."""
     texts = []
     if isinstance(resp.get("configs"), list):
         for c in resp["configs"]:
@@ -221,11 +235,6 @@ def extract_configs(resp: dict) -> list[str]:
 
 
 def request_api(url: str, params: dict, rate_limit_hits: int = 0) -> tuple[list[str] | None, str | None]:
-    """
-    Один запрос к API.
-    Возвращает (texts, error_type).
-    error_type: None | 'rate_limit' | 'server' | 'network' | 'empty'
-    """
     full_url = f"{url}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(full_url, headers={"User-Agent": USER_AGENT})
     try:
@@ -234,10 +243,7 @@ def request_api(url: str, params: dict, rate_limit_hits: int = 0) -> tuple[list[
     except urllib.error.HTTPError as e:
         if e.code == 429:
             ra = e.headers.get("Retry-After")
-            if ra and ra.isdigit():
-                wait = min(int(ra), MAX_BACKOFF)
-            else:
-                wait = min(RATE_LIMIT_BASE_DELAY * (2 ** rate_limit_hits), MAX_BACKOFF)
+            wait = min(int(ra), MAX_BACKOFF) if (ra and ra.isdigit()) else min(RATE_LIMIT_BASE_DELAY * (2 ** rate_limit_hits), MAX_BACKOFF)
             print(f"  [!] 429. Ждём {wait}с")
             time.sleep(wait)
             return None, "rate_limit"
@@ -264,10 +270,6 @@ def request_api(url: str, params: dict, rate_limit_hits: int = 0) -> tuple[list[
 
 
 def fetch_from_api(url: str, param_fn) -> tuple[list[str], str]:
-    """
-    Собирает конфиги с одного API.
-    Возвращает (texts, reason), reason: 'done' | 'exhausted'.
-    """
     collected = []
     consecutive_failures = 0
     rate_limit_hits = 0
@@ -276,7 +278,7 @@ def fetch_from_api(url: str, param_fn) -> tuple[list[str], str]:
     while len(collected) < TARGET_TOTAL and attempts < MAX_ATTEMPTS:
         attempts += 1
         params = param_fn()
-        print(f"  [>] {url.split('/')[2]} params: {params}")
+        print(f"  [>] {url.split('/')[2]}: {params}")
         texts, err = request_api(url, params, rate_limit_hits)
 
         if texts is None:
@@ -304,12 +306,10 @@ def fetch_from_api(url: str, param_fn) -> tuple[list[str], str]:
 
 
 def fetch_all() -> list[str]:
-    """Опрашивает API по порядку, накапливая результаты."""
     all_texts = []
-
     for url, param_fn in [(API_AWG, params_awgconfig), (API_YOTA, params_yota)]:
         print(f"[*] API: {url}")
-        texts, reason = fetch_from_api(url, param_fn)
+        texts, _ = fetch_from_api(url, param_fn)
         if texts:
             all_texts.extend(texts)
             print(f"[+] {url}: {len(texts)} (накоплено: {len(all_texts)})")
@@ -333,11 +333,11 @@ def fetch_all() -> list[str]:
     return unique[:TARGET_TOTAL]
 
 
-# ==================== ЗАПИСЬ ФАЙЛОВ ====================
+# ==================== ЗАПИСЬ ====================
 def build_json_container(texts: list[str]) -> dict | None:
     servers = []
     for t in texts:
-        iface, peer = parse_conf(t)
+        _, peer = parse_conf(t)
         ep = peer.get("endpoint", "unknown")
         name = ep.replace(":", "-").replace(".", "-")
         b64 = base64.urlsafe_b64encode(t.encode()).decode().rstrip("=")
@@ -346,28 +346,28 @@ def build_json_container(texts: list[str]) -> dict | None:
 
 
 def write_outputs(texts: list[str]) -> None:
-    # Фильтр валидности
-    texts = [t for t in texts if all(x in t for x in ("[Interface]", "[Peer]", "PrivateKey", "PublicKey"))]
-    print(f"[*] После фильтра .conf: {len(texts)}")
+    # Строгая валидация: отбрасываем конфиги с невалидным ключом или endpoint
+    valid = [t for t in texts if is_valid_config(t)]
+    skipped = len(texts) - len(valid)
+    print(f"[*] После строгой валидации: {len(valid)} (отброшено: {skipped})")
+
+    if not valid:
+        raise SystemExit("Не осталось валидных конфигов после фильтрации.")
 
     # awg:// ссылки
-    links = []
-    for t in texts:
-        link = conf_to_awg_link(t)
-        if link:
-            links.append(link)
+    links = [link for link in (conf_to_awg_link(t) for t in valid) if link]
     with open(LINKS_FILE, "w", encoding="utf-8") as f:
         f.write("\n".join(links))
     print(f"[✓] {len(links)} ссылок в {LINKS_FILE}")
 
     # ZIP
     with zipfile.ZipFile(ZIP_FILE, "w", zipfile.ZIP_DEFLATED) as z:
-        for i, t in enumerate(texts, 1):
+        for i, t in enumerate(valid, 1):
             z.writestr(f"warp-awg-{i}.conf", t)
-    print(f"[✓] {len(texts)} .conf в {ZIP_FILE}")
+    print(f"[✓] {len(valid)} .conf в {ZIP_FILE}")
 
     # JSON-контейнер
-    container = build_json_container(texts)
+    container = build_json_container(valid)
     if container:
         with open(CONTAINER_FILE, "w", encoding="utf-8") as f:
             json.dump(container, f, ensure_ascii=False, indent=2)
@@ -377,7 +377,7 @@ def write_outputs(texts: list[str]) -> None:
 # ==================== MAIN ====================
 def main():
     texts = fetch_all()
-    print(f"[*] Итого .conf: {len(texts)}")
+    print(f"[*] Итого .conf до валидации: {len(texts)}")
     write_outputs(texts)
 
 
