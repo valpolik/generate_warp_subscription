@@ -169,12 +169,17 @@ def extract_configs(resp: dict) -> list[str]:
         for c in resp["configs"]:
             if "content" in c:
                 try:
-                    texts.append(base64.b64decode(c["content"]).decode("utf-8"))
+                    text = base64.b64decode(c["content"]).decode("utf-8")
+                    # Отсеиваем всё, что не похоже на .conf
+                    if "[Interface]" in text and "[Peer]" in text:
+                        texts.append(text)
                 except Exception:
                     pass
     if "content" in resp:
         try:
-            texts.append(base64.b64decode(resp["content"]).decode("utf-8"))
+            text = base64.b64decode(resp["content"]).decode("utf-8")
+            if "[Interface]" in text and "[Peer]" in text:
+                texts.append(text)
         except Exception:
             pass
     if isinstance(resp.get("config"), str) and "[Interface]" in resp["config"]:
