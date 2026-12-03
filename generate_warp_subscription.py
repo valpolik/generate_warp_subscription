@@ -1,16 +1,7 @@
 #!/usr/bin/env python3
 """
-Генерирует максимально разнообразную подписку AmneziaWG для WARP.
-Источники: awgconfig.com (основной), yota-warp-self.vercel.app (резервный).
-
-Разнообразие:
-  • mode:        legacy / awg2 / awg3 / awg31
-  • endpointMode: hostname / lab
-  • warpPort:    2408 / 500 / 4500 / 1701 / 880 / 8854
-  • cps:         auto / static / sip / stun / quic / dns / dtls
-  • mobile / router: случайное включение
-  • тайминги AWG 3.x: случайные допустимые диапазоны
-  • yota-warp:   dns / mtu / allowed_ips / keepalive / amnezia
+Генератор максимально разнообразной подписки AmneziaWG для WARP.
+AmneziaWG используется ВСЕГДА (принудительно).
 """
 
 import base64
@@ -24,17 +15,17 @@ import urllib.request
 import zipfile
 
 # ==================== КОНФИГУРАЦИЯ ====================
-API_BASE = "https://awgconfig.com/api/warp"
-FALLBACK_API_BASE = "https://yota-warp-self.vercel.app/api/generate"
+API_AWG = "https://awgconfig.com/api/warp"
+API_YOTA = "https://yota-warp-self.vercel.app/api/generate"
 
-TARGET_TOTAL = 50            # итоговое число конфигов (с запасом на дубли)
-COUNT_PER_REQUEST = 3        # максимум для awgconfig.com
-REQUEST_DELAY = 6            # пауза между успешными запросами
-RETRY_DELAY = 5              # пауза после обычной неудачи (не 429)
-RATE_LIMIT_BASE_DELAY = 10   # базовая пауза при 429 (экспоненциально)
-MAX_CONSECUTIVE_FAILURES = 3 # неудач подряд до смены API
-MAX_RATE_LIMIT_HITS = 5      # отдельный бюджет для 429
-MAX_ATTEMPTS = 60            # общий предохранитель
+TARGET_TOTAL = 20
+REQUEST_DELAY = 10          # пауза между успешными запросами
+RETRY_DELAY = 15            # пауза после обычной неудачи (не 429)
+RATE_LIMIT_BASE_DELAY = 20  # базовая пауза при 429 (растёт экспоненциально)
+MAX_BACKOFF = 300           # потолок паузы (5 минут)
+MAX_CONSECUTIVE_FAILURES = 5
+MAX_RATE_LIMIT_HITS = 8
+MAX_ATTEMPTS = 80
 
 LINKS_FILE = "warp-awg-links.txt"
 ZIP_FILE = "warp-awg-configs.zip"
@@ -46,27 +37,25 @@ USER_AGENT = (
     "Chrome/120.0.0.0 Safari/537.36"
 )
 
-# ==================== ВАЛИДАЦИЯ КЛЮЧЕЙ ====================
-WG_PRIVKEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$")
+# ==================== РАЗНООБРАЗИЕ ====================
+# AmneziaWG-режимы (все включают обфускацию)
+AWG_MODES = ["legacy", "awg2", "awg3", "awg31"]
 
-ALLOWED_CPS_TAGS = {"b", "r", "rc", "rd", "dz", "t", "d", "ds"}
-CPS_QUERY_KEYS = [
-    "i1", "i2", "i3", "i4", "i5",
-    "jc", "jmin", "jmax",
-    "s1", "s2", "s3", "s4",
-    "h1", "h2", "h3", "h4",
-    "contentpaddingaddition", "rekeyaftertime", "rekeytimeout",
-    "rejectaftertime", "keepalivetimeout", "maxhandshakeattempts",
-    "randomtrailers", "disablecookies",
-    "mtu", "dns",
+# Полный спектр портов: официальные + продвинутые нестандартные
+WARP_PORTS = [
+    2408, 500, 1701, 4500,          # официальные
+    880, 8854, 2506, 2371, 4233,    # популярные нестандартные
+    854, 859, 864, 878, 890, 891,   # расширенный спектр
+    903, 908, 928, 934, 939, 942,
+    1002, 1010, 1070, 1180, 1387,
+    1843, 3138, 3476, 8319, 8886,
 ]
 
-# ==================== РАЗНООБРАЗИЕ ПАРАМЕТРОВ ====================
-MODES = ["legacy", "awg2", "awg3", "awg31"]
-ENDPOINT_MODES = ["hostname","lab","lab","lab","lab","lab"]
-WARP_PORTS = [2408, 500, 4500, 1701, 1701, 1701, 500, 854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942, 943, 945, 946, 955, 968, 987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1701, 1843, 2371, 2408, 2506, 3138, 3476, 3581, 3854, 4177, 4198, 4233, 4500, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742, 8854, 8886]
 CPS_MODES = ["auto", "static", "sip", "stun", "quic", "dns", "dtls"]
-KEEPALIVE_RANGES = ["25", "25-35", "15-25", "30-40", "20-30"]
+ENDPOINT_MODES = ["hostname", "lab"]
+
+# Диапазоны таймингов AWG 3.x
+KEEPALIVE_RANGES = ["25", "25-35", "15-25", "30-40"]
 PADDING_RANGES = ["10-100", "20-80", "30-90", "off"]
 REKEY_AFTER = ["100-120", "90-110", "110-130"]
 REKEY_TIMEOUT = ["3-7", "4-8", "2-6"]
@@ -74,55 +63,27 @@ REJECT_AFTER = ["150-180", "160-190", "140-170"]
 KEEPALIVE_TIMEOUT = ["5-15", "6-16", "4-14"]
 MAX_HANDSHAKE = ["15-20", "10-15", "12-18"]
 
+# Параметры yota-warp (amnezia всегда true)
 YOTA_DNS = ["1.1.1.1", "8.8.8.8", "1.1.1.1,1.0.0.1", "9.9.9.9"]
 YOTA_MTU = [1280, 1360, 1420]
 YOTA_ALLOWED_IPS = ["0.0.0.0/0", "0.0.0.0/0,::/0"]
 YOTA_KEEPALIVE = [25, 30, 35, 40]
 
-
-def random_awgconfig_params():
-    """Случайная комбинация параметров для awgconfig.com."""
-    mode = random.choice(MODES)
-    params = {
-        "mode": mode,
-        "count": str(COUNT_PER_REQUEST),
-        "endpointMode": random.choice(ENDPOINT_MODES),
-        "cps": random.choice(CPS_MODES),
-        "persistentKeepalive": random.choice(KEEPALIVE_RANGES),
-    }
-    # Порт имеет смысл только при hostname, но lab тоже принимает как предпочтение
-    params["warpPort"] = str(random.choice(WARP_PORTS))
-
-    # Мобильный / роутерный профиль — взаимоисключающие, выбираем один или ни одного
-    profile = random.choice([None, "mobile", "router"])
-    if profile:
-        params[profile] = "1"
-
-    # Дополнительные тайминги и паддинг для AWG 3.x
-    if mode in ("awg3", "awg31"):
-        params["contentPaddingAddition"] = random.choice(PADDING_RANGES)
-        params["rekeyAfterTime"] = random.choice(REKEY_AFTER)
-        params["rekeyTimeout"] = random.choice(REKEY_TIMEOUT)
-        params["rejectAfterTime"] = random.choice(REJECT_AFTER)
-        params["keepaliveTimeout"] = random.choice(KEEPALIVE_TIMEOUT)
-        params["maxHandshakeAttempts"] = random.choice(MAX_HANDSHAKE)
-
-    return params
+# ==================== ВАЛИДАЦИЯ КЛЮЧЕЙ ====================
+WG_PRIVKEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$")
+ALLOWED_CPS_TAGS = {"b", "r", "rc", "rd", "dz", "t", "d", "ds"}
+CPS_QUERY_KEYS = [
+    "i1", "i2", "i3", "i4", "i5", "jc", "jmin", "jmax",
+    "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
+    "contentpaddingaddition", "rekeyaftertime", "rekeytimeout",
+    "rejectaftertime", "keepalivetimeout", "maxhandshakeattempts",
+    "randomtrailers", "disablecookies", "mtu", "dns",
+]
 
 
-def random_yota_params():
-    """Случайная комбинация параметров для yota-warp."""
-    return {
-        "dns": random.choice(YOTA_DNS),
-        "mtu": str(random.choice(YOTA_MTU)),
-        "allowed_ips": random.choice(YOTA_ALLOWED_IPS),
-        "keepalive": str(random.choice(YOTA_KEEPALIVE)),
-        "amnezia": random.choice(["true", "true"]),
-    }
-
-
-# ==================== ПАРСИНГ .CONF ====================
-def parse_conf(conf_text):
+# ==================== УТИЛИТЫ ПАРСИНГА ====================
+def parse_conf(conf_text: str) -> tuple[dict, dict]:
+    """Разбирает .conf на секции Interface и Peer."""
     iface, peer = {}, {}
     section = None
     for line in conf_text.splitlines():
@@ -135,14 +96,12 @@ def parse_conf(conf_text):
         if "=" in line and section:
             key, value = line.split("=", 1)
             key, value = key.strip().lower(), value.strip()
-            if section in ("interface", "device"):
-                iface[key] = value
-            elif section == "peer":
-                peer[key] = value
+            (iface if section in ("interface", "device") else peer)[key] = value
     return iface, peer
 
 
-def sanitize_cps_tag(value):
+def sanitize_cps_tag(value: str) -> str:
+    """Приводит I1–I5 к допустимому виду."""
     if not value:
         return value
     value = value.strip()
@@ -163,13 +122,12 @@ def sanitize_cps_tag(value):
     return "".join(out) if out else "<r 16>"
 
 
-def iface_peer_to_awg_link(iface, peer):
-    priv_raw = iface.get("privatekey")
+def conf_to_awg_link(conf_text: str) -> str | None:
+    """Собирает awg:// ссылку из .conf, если ключ и endpoint валидны."""
+    iface, peer = parse_conf(conf_text)
+    priv = iface.get("privatekey", "").strip().strip('"').strip("'")
     endpoint = peer.get("endpoint")
-    if not priv_raw or not endpoint:
-        return None
-    priv = priv_raw.strip().strip('"').strip("'")
-    if not WG_PRIVKEY_RE.fullmatch(priv):
+    if not priv or not endpoint or not WG_PRIVKEY_RE.fullmatch(priv):
         return None
 
     if endpoint.startswith("["):
@@ -181,9 +139,8 @@ def iface_peer_to_awg_link(iface, peer):
         return None
 
     query = {}
-    pub = peer.get("publickey")
-    if pub:
-        query["public_key"] = pub
+    if peer.get("publickey"):
+        query["public_key"] = peer["publickey"]
     if iface.get("address"):
         query["address"] = iface["address"].replace(" ", "")
 
@@ -197,8 +154,46 @@ def iface_peer_to_awg_link(iface, peer):
     return f"awg://{priv}@{host}:{port}?{qs}"
 
 
+# ==================== ГЕНЕРАЦИЯ ПАРАМЕТРОВ ====================
+def params_awgconfig() -> dict:
+    """Случайная комбинация для awgconfig.com (AmneziaWG всегда)."""
+    mode = random.choice(AWG_MODES)
+    params = {
+        "mode": mode,
+        "count": "3",
+        "endpointMode": random.choice(ENDPOINT_MODES),
+        "cps": random.choice(CPS_MODES),
+        "persistentKeepalive": random.choice(KEEPALIVE_RANGES),
+        "warpPort": str(random.choice(WARP_PORTS)),
+    }
+    profile = random.choice([None, "mobile", "router"])
+    if profile:
+        params[profile] = "1"
+
+    if mode in ("awg3", "awg31"):
+        params["contentPaddingAddition"] = random.choice(PADDING_RANGES)
+        params["rekeyAfterTime"] = random.choice(REKEY_AFTER)
+        params["rekeyTimeout"] = random.choice(REKEY_TIMEOUT)
+        params["rejectAfterTime"] = random.choice(REJECT_AFTER)
+        params["keepaliveTimeout"] = random.choice(KEEPALIVE_TIMEOUT)
+        params["maxHandshakeAttempts"] = random.choice(MAX_HANDSHAKE)
+    return params
+
+
+def params_yota() -> dict:
+    """Случайная комбинация для yota-warp (amnezia=true принудительно)."""
+    return {
+        "dns": random.choice(YOTA_DNS),
+        "mtu": str(random.choice(YOTA_MTU)),
+        "allowed_ips": random.choice(YOTA_ALLOWED_IPS),
+        "keepalive": str(random.choice(YOTA_KEEPALIVE)),
+        "amnezia": "true",          # всегда AmneziaWG
+    }
+
+
 # ==================== ЗАПРОСЫ К API ====================
-def extract_conf_texts(resp):
+def extract_configs(resp: dict) -> list[str]:
+    """Извлекает все .conf из ответа любого поддерживаемого API."""
     texts = []
     if isinstance(resp.get("configs"), list):
         for c in resp["configs"]:
@@ -217,23 +212,25 @@ def extract_conf_texts(resp):
     return texts
 
 
-def request_api(base, params, rate_limit_hits=0):
-    url = f"{base}?{urllib.parse.urlencode(params)}"
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
-    )
+def request_api(url: str, params: dict, rate_limit_hits: int = 0) -> tuple[list[str] | None, str | None]:
+    """
+    Один запрос к API.
+    Возвращает (texts, error_type).
+    error_type: None | 'rate_limit' | 'server' | 'network' | 'empty'
+    """
+    full_url = f"{url}?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(full_url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             data = json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         if e.code == 429:
-            retry_after = e.headers.get("Retry-After")
-            if retry_after and retry_after.isdigit():
-                wait = min(int(retry_after), 180)
+            ra = e.headers.get("Retry-After")
+            if ra and ra.isdigit():
+                wait = min(int(ra), MAX_BACKOFF)
             else:
-                wait = min(RATE_LIMIT_BASE_DELAY * (2 ** rate_limit_hits), 180)
-            print(f"  [!] 429. Ждём {wait}с (Retry-After={'да' if retry_after else 'нет'})")
+                wait = min(RATE_LIMIT_BASE_DELAY * (2 ** rate_limit_hits), MAX_BACKOFF)
+            print(f"  [!] 429. Ждём {wait}с")
             time.sleep(wait)
             return None, "rate_limit"
         if e.code >= 500:
@@ -241,24 +238,28 @@ def request_api(base, params, rate_limit_hits=0):
             return None, "server"
         print(f"  [!] HTTP {e.code}")
         return None, "network"
-    except json.JSONDecodeError as e:
-        print(f"  [!] Битый JSON: {e}")
+    except json.JSONDecodeError:
+        print("  [!] Битый JSON")
         return None, "empty"
     except Exception as e:
         print(f"  [!] Сетевая ошибка: {e}")
         return None, "network"
 
     if not data.get("success", True):
-        print("  [!] API вернул success=false")
+        print("  [!] success=false")
         return None, "empty"
-    texts = extract_conf_texts(data)
+    texts = extract_configs(data)
     if not texts:
-        print("  [!] API не вернул валидных .conf")
+        print("  [!] Нет валидных .conf")
         return None, "empty"
     return texts, None
 
 
-def fetch_from_api(base, param_generator):
+def fetch_from_api(url: str, param_fn) -> tuple[list[str], str]:
+    """
+    Собирает конфиги с одного API.
+    Возвращает (texts, reason), reason: 'done' | 'exhausted'.
+    """
     collected = []
     consecutive_failures = 0
     rate_limit_hits = 0
@@ -266,19 +267,19 @@ def fetch_from_api(base, param_generator):
 
     while len(collected) < TARGET_TOTAL and attempts < MAX_ATTEMPTS:
         attempts += 1
-        params = param_generator()
-        print(f"  [>] Параметры: { {k: v for k, v in params.items() if k != 'count'} }")
-        texts, err = request_api(base, params, rate_limit_hits)
+        params = param_fn()
+        print(f"  [>] {url.split('/')[2]} params: {params}")
+        texts, err = request_api(url, params, rate_limit_hits)
 
         if texts is None:
             if err == "rate_limit":
                 rate_limit_hits += 1
-                print(f"  [~] Rate limit {rate_limit_hits}/{MAX_RATE_LIMIT_HITS} (не считается неудачей)")
+                print(f"  [~] Rate limit {rate_limit_hits}/{MAX_RATE_LIMIT_HITS}")
                 if rate_limit_hits >= MAX_RATE_LIMIT_HITS:
                     return collected, "exhausted"
                 continue
             consecutive_failures += 1
-            print(f"  [~] Неудача {consecutive_failures}/{MAX_CONSECUTIVE_FAILURES} подряд")
+            print(f"  [~] Неудача {consecutive_failures}/{MAX_CONSECUTIVE_FAILURES}")
             if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
                 return collected, "exhausted"
             time.sleep(RETRY_DELAY)
@@ -294,47 +295,38 @@ def fetch_from_api(base, param_generator):
     return collected, "done"
 
 
-def fetch_all_conf_texts():
+def fetch_all() -> list[str]:
+    """Опрашивает API по порядку, накапливая результаты."""
     all_texts = []
 
-    # Основной API — максимальное разнообразие
-    print(f"[*] API: {API_BASE}")
-    texts, reason = fetch_from_api(API_BASE, random_awgconfig_params)
-    if texts:
-        all_texts.extend(texts)
-        print(f"[+] {API_BASE}: {len(texts)} (накоплено: {len(all_texts)})")
-    if len(all_texts) >= TARGET_TOTAL:
-        return deduplicate(all_texts)[:TARGET_TOTAL]
-
-    # Резервный API — тоже с разнообразием
-    print(f"[*] API: {FALLBACK_API_BASE}")
-    texts, reason = fetch_from_api(FALLBACK_API_BASE, random_yota_params)
-    if texts:
-        all_texts.extend(texts)
-        print(f"[+] {FALLBACK_API_BASE}: {len(texts)} (накоплено: {len(all_texts)})")
+    for url, param_fn in [(API_AWG, params_awgconfig), (API_YOTA, params_yota)]:
+        print(f"[*] API: {url}")
+        texts, reason = fetch_from_api(url, param_fn)
+        if texts:
+            all_texts.extend(texts)
+            print(f"[+] {url}: {len(texts)} (накоплено: {len(all_texts)})")
+        if len(all_texts) >= TARGET_TOTAL:
+            break
 
     if not all_texts:
         raise SystemExit("Ни один API не дал конфигов.")
 
-    return deduplicate(all_texts)[:TARGET_TOTAL]
-
-
-def deduplicate(texts):
+    # Дедупликация по приватному ключу
     seen = set()
     unique = []
-    for t in texts:
+    for t in all_texts:
         iface, _ = parse_conf(t)
         key = iface.get("privatekey", "")
         if key and key in seen:
             continue
         seen.add(key)
         unique.append(t)
-    print(f"[*] После дедупликации: {len(unique)} из {len(texts)}")
-    return unique
+    print(f"[*] После дедупликации: {len(unique)} из {len(all_texts)}")
+    return unique[:TARGET_TOTAL]
 
 
 # ==================== ЗАПИСЬ ФАЙЛОВ ====================
-def build_json_container(texts):
+def build_json_container(texts: list[str]) -> dict | None:
     servers = []
     for t in texts:
         iface, peer = parse_conf(t)
@@ -345,36 +337,40 @@ def build_json_container(texts):
     return {"type": "amneziawg", "servers": servers} if servers else None
 
 
-def main():
-    texts = fetch_all_conf_texts()
-    print(f"[*] Итого .conf: {len(texts)}")
-
-    # Фильтр валидности перед записью
+def write_outputs(texts: list[str]) -> None:
+    # Фильтр валидности
     texts = [t for t in texts if all(x in t for x in ("[Interface]", "[Peer]", "PrivateKey", "PublicKey"))]
     print(f"[*] После фильтра .conf: {len(texts)}")
 
-    links, skipped = [], 0
+    # awg:// ссылки
+    links = []
     for t in texts:
-        iface, peer = parse_conf(t)
-        link = iface_peer_to_awg_link(iface, peer)
+        link = conf_to_awg_link(t)
         if link:
             links.append(link)
-        else:
-            skipped += 1
     with open(LINKS_FILE, "w", encoding="utf-8") as f:
         f.write("\n".join(links))
-    print(f"[✓] {len(links)} ссылок в {LINKS_FILE} (пропущено: {skipped})")
+    print(f"[✓] {len(links)} ссылок в {LINKS_FILE}")
 
+    # ZIP
     with zipfile.ZipFile(ZIP_FILE, "w", zipfile.ZIP_DEFLATED) as z:
         for i, t in enumerate(texts, 1):
             z.writestr(f"warp-awg-{i}.conf", t)
     print(f"[✓] {len(texts)} .conf в {ZIP_FILE}")
 
+    # JSON-контейнер
     container = build_json_container(texts)
     if container:
         with open(CONTAINER_FILE, "w", encoding="utf-8") as f:
             json.dump(container, f, ensure_ascii=False, indent=2)
         print(f"[✓] JSON-контейнер: {len(container['servers'])} серверов")
+
+
+# ==================== MAIN ====================
+def main():
+    texts = fetch_all()
+    print(f"[*] Итого .conf: {len(texts)}")
+    write_outputs(texts)
 
 
 if __name__ == "__main__":
