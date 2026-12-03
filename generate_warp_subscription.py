@@ -20,7 +20,7 @@ import zipfile
 API_AWG = "https://awgconfig.com/api/warp"
 API_YOTA = "https://yota-warp-self.vercel.app/api/generate"
 
-TARGET_TOTAL = 20
+TARGET_TOTAL = 50
 REQUEST_DELAY = 10
 RETRY_DELAY = 15
 RATE_LIMIT_BASE_DELAY = 20
