@@ -52,10 +52,10 @@ WARP_PORTS = [
 ]
 
 CPS_MODES = ["auto", "static", "sip", "stun", "quic", "dns", "dtls"]
-ENDPOINT_MODES = ["hostname", "lab"]
+ENDPOINT_MODES = ["hostname", "lab", "lab", "lab", "lab", "lab"]
 
 # Диапазоны таймингов AWG 3.x
-KEEPALIVE_RANGES = ["25", "25-35", "15-25", "30-40"]
+KEEPALIVE_RANGES = ["15", "20", "25", "25-35", "15-25", "30-40"]
 PADDING_RANGES = ["10-100", "20-80", "30-90", "off"]
 REKEY_AFTER = ["100-120", "90-110", "110-130"]
 REKEY_TIMEOUT = ["3-7", "4-8", "2-6"]
