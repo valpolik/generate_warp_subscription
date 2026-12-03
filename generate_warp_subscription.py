@@ -1,31 +1,25 @@
 #!/usr/bin/env python3
 """
-Генератор разнообразной подписки AmneziaWG для WARP.
-AmneziaWG всегда включён.
+Генератор подписки AmneziaWG для WARP.
 Два API работают как равноправные очереди, каждый со своей целью.
 """
 
 import base64
-import ipaddress
 import json
 import random
-import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from collections import Counter
 
 # ==================== КОНФИГУРАЦИЯ ====================
 API_AWG = "https://awgconfig.com/api/warp"
 API_YOTA = "https://yota-warp-self.vercel.app/api/generate"
 
-# TARGET_TOTAL = 50                       # общая цель
-# TARGET_AWG = TARGET_TOTAL // 2          # сколько просим у первого сервиса
-TARGET_AWG = 40          # сколько просим у первого сервиса
-# TARGET_YOTA = TARGET_TOTAL - TARGET_AWG # остаток — у второго
-TARGET_YOTA = 20 # остаток — у второго
+TARGET_TOTAL = 50
+TARGET_AWG = TARGET_TOTAL // 2
+TARGET_YOTA = TARGET_TOTAL - TARGET_AWG
 
 REQUEST_DELAY = 10
 RETRY_DELAY = 15
@@ -48,31 +42,17 @@ USER_AGENT = (
 # ==================== РАЗНООБРАЗИЕ ====================
 AWG_MODES = ["legacy", "awg2", "awg3", "awg31"]
 
-# WARP_PORTS = [2408, 500, 4500, 1701, 1701, 1701, 500, 854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942, 943, 945, 946, 955, 968, 987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1701, 1843, 2371, 2408, 2506, 3138, 3476, 3581, 3854, 4177, 4198, 4233, 4500, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742, 8854, 8886]
-
-# WARP_PORTS = [
-#     2408, 500, 1701, 4500,          # официальные
-#     880, 8854, 2506, 2371, 4233,    # популярные нестандартные
-#     854, 859, 864, 878, 890, 891,   # расширенный спектр
-#     903, 908, 928, 934, 939, 942,
-#     1002, 1010, 1070, 1180, 1387,
-#     1843, 3138, 3476, 8319, 8886,
-# ]
-
-# WARP_PORTS = [
-#     2408, 500, 1701, 4500,
-#     880, 8854, 2506, 2371, 4233,
-#     854, 859, 864, 878, 890, 891,
-#     903, 908, 928, 934, 939, 942,
-#     1002, 1010, 1070, 1180, 1387,
-#     1843, 3138, 3476, 8319, 8886,
-# ]
-
-WARP_PORTS = [2408, 500, 1701, 4500, 880, 8854]
+WARP_PORTS = [
+    2408, 500, 1701, 4500,
+    880, 8854, 2506, 2371, 4233,
+    854, 859, 864, 878, 890, 891,
+    903, 908, 928, 934, 939, 942,
+    1002, 1010, 1070, 1180, 1387,
+    1843, 3138, 3476, 8319, 8886,
+]
 
 CPS_MODES = ["auto", "static", "sip", "stun", "quic", "dns", "dtls"]
-# ENDPOINT_MODES = ["hostname", "lab"]
-ENDPOINT_MODES = ["hostname", "lab", "lab", "lab", "lab", "lab"]
+ENDPOINT_MODES = ["hostname", "lab"]
 
 KEEPALIVE_RANGES = ["25", "25-35", "15-25", "30-40"]
 PADDING_RANGES = ["10-100", "20-80", "30-90", "off"]
@@ -87,16 +67,7 @@ YOTA_MTU = [1280, 1360, 1420]
 YOTA_ALLOWED_IPS = ["0.0.0.0/0", "0.0.0.0/0,::/0"]
 YOTA_KEEPALIVE = [25, 30, 35, 40]
 
-# ==================== СТРОГАЯ ВАЛИДАЦИЯ ====================
-BASE64_RE = re.compile(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
-
-# Только эти домены допустимы (для WARP это единственный официальный)
-WARP_DOMAINS = {"engage.cloudflareclient.com", "cloudflareclient.com"}
-
-# Порты, которые не являются WARP-портами и должны быть отброшены
-FORBIDDEN_PORTS = {51820, 0}
-
-ALLOWED_CPS_TAGS = {"b", "r", "rc", "rd", "dz", "t", "d", "ds"}
+# Параметры, которые переносятся в query-строку awg://
 CPS_QUERY_KEYS = [
     "i1", "i2", "i3", "i4", "i5", "jc", "jmin", "jmax",
     "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
@@ -106,72 +77,7 @@ CPS_QUERY_KEYS = [
 ]
 
 
-def is_valid_key(key: str) -> bool:
-    """Строгая проверка ключа: 44 символа base64, декодируется в 32 ненулевых байта."""
-    key = (key or "").strip().strip('"').strip("'")
-    if len(key) != 44 or not key.endswith("="):
-        return False
-    if not BASE64_RE.fullmatch(key):
-        return False
-    try:
-        decoded = base64.b64decode(key, validate=True)
-    except Exception:
-        return False
-    if len(decoded) != 32:
-        return False
-    # Отсеиваем очевидные плейсхолдеры
-    if decoded == b"\x00" * 32 or decoded == b"\xff" * 32:
-        return False
-    return True
-
-
-def is_valid_endpoint(endpoint: str) -> bool:
-    """
-    Endpoint должен быть:
-      - валидным IP (v4/v6) с портом в диапазоне 1..65535,
-      - либо доменом из белого списка (WARP_DOMAINS).
-    Порт 51820 (стандарт WireGuard) отбрасывается — это не WARP.
-    """
-    if not endpoint or ":" not in endpoint:
-        return False
-    host, _, port = endpoint.rpartition(":")
-    if not port.isdigit():
-        return False
-    port_int = int(port)
-    if not (1 <= port_int <= 65535) or port_int in FORBIDDEN_PORTS:
-        return False
-    host = host.strip("[]")
-    if not host:
-        return False
-    # IP?
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        pass
-    # Домен из белого списка?
-    return host.lower() in WARP_DOMAINS
-
-
-def validate_config(conf_text: str) -> tuple[bool, str]:
-    """Возвращает (is_valid, reason). reason короткий, для лога."""
-    if not all(x in conf_text for x in ("[Interface]", "[Peer]", "PrivateKey", "PublicKey")):
-        return False, "missing_sections"
-    iface, peer = parse_conf(conf_text)
-    priv = iface.get("privatekey", "")
-    pub = peer.get("publickey", "")
-    endpoint = peer.get("endpoint", "")
-
-    if not is_valid_key(priv):
-        return False, f"bad_priv_key(len={len((priv or '').strip())})"
-    if not is_valid_key(pub):
-        return False, f"bad_pub_key(len={len((pub or '').strip())})"
-    if not is_valid_endpoint(endpoint):
-        return False, f"bad_endpoint({endpoint})"
-    return True, "ok"
-
-
-# ==================== ПАРСИНГ ====================
+# ==================== ПАРСИНГ И СБОРКА ====================
 def parse_conf(conf_text: str) -> tuple[dict, dict]:
     iface, peer = {}, {}
     section = None
@@ -189,34 +95,12 @@ def parse_conf(conf_text: str) -> tuple[dict, dict]:
     return iface, peer
 
 
-def sanitize_cps_tag(value: str) -> str:
-    if not value:
-        return value
-    value = value.strip()
-    if re.fullmatch(r"<b 0x[0-9a-fA-F]+>", value):
-        return value
-    tokens = re.findall(r"<([a-zA-Z]+)(?:\s+0x([0-9a-fA-F]+)|\s+(\d+))?>", value)
-    out = []
-    for tag, hex_val, num in tokens:
-        tag = tag.lower()
-        if tag not in ALLOWED_CPS_TAGS:
-            continue
-        if tag == "b" and hex_val:
-            out.append(f"<b 0x{hex_val}>")
-        elif tag in ("r", "rc", "rd", "dz") and num:
-            out.append(f"<{tag} {num}>")
-        elif tag in ("t", "d", "ds"):
-            out.append(f"<{tag}>")
-    return "".join(out) if out else "<r 16>"
-
-
 def conf_to_awg_link(conf_text: str) -> str | None:
-    ok, _ = validate_config(conf_text)
-    if not ok:
-        return None
     iface, peer = parse_conf(conf_text)
-    priv = iface["privatekey"].strip().strip('"').strip("'")
-    endpoint = peer["endpoint"]
+    priv = iface.get("privatekey", "").strip()
+    endpoint = peer.get("endpoint")
+    if not priv or not endpoint:
+        return None
 
     if endpoint.startswith("["):
         host, _, port = endpoint.partition("]:")
@@ -226,16 +110,17 @@ def conf_to_awg_link(conf_text: str) -> str | None:
 
     query = {}
     if peer.get("publickey"):
-        query["public_key"] = peer["publickey"].strip()
+        query["public_key"] = peer["publickey"]
     if iface.get("address"):
-        query["address"] = iface["address"].replace(" ", "").strip()
+        query["address"] = iface["address"].replace(" ", "")
 
     for k in CPS_QUERY_KEYS:
         if k in iface:
-            query[k] = sanitize_cps_tag(iface[k]) if k.startswith("i") else iface[k]
+            query[k] = iface[k]
     if "persistentkeepalive" in peer:
         query["persistent_keepalive_interval"] = peer["persistentkeepalive"]
 
+    # quote_via=quote гарантирует, что пробелы станут %20, а не +
     qs = urllib.parse.urlencode(query, doseq=True, quote_via=urllib.parse.quote)
     return f"awg://{priv}@{host}:{port}?{qs}"
 
@@ -274,7 +159,7 @@ def params_yota() -> dict:
     }
 
 
-# ==================== ЗАПРОСЫ ====================
+# ==================== ЗАПРОСЫ К API ====================
 def extract_configs(resp: dict) -> list[str]:
     texts = []
     if isinstance(resp.get("configs"), list):
@@ -303,7 +188,10 @@ def request_api(url: str, params: dict, rate_limit_hits: int = 0) -> tuple[list[
     except urllib.error.HTTPError as e:
         if e.code == 429:
             ra = e.headers.get("Retry-After")
-            wait = min(int(ra), MAX_BACKOFF) if (ra and ra.isdigit()) else min(RATE_LIMIT_BASE_DELAY * (2 ** rate_limit_hits), MAX_BACKOFF)
+            if ra and ra.isdigit():
+                wait = min(int(ra), MAX_BACKOFF)
+            else:
+                wait = min(RATE_LIMIT_BASE_DELAY * (2 ** rate_limit_hits), MAX_BACKOFF)
             print(f"  [!] 429. Ждём {wait}с")
             time.sleep(wait)
             return None, "rate_limit"
@@ -330,7 +218,6 @@ def request_api(url: str, params: dict, rate_limit_hits: int = 0) -> tuple[list[
 
 
 def fetch_from_api(url: str, param_fn, target: int) -> list[str]:
-    """Собирает до target конфигов с одного API. Возвращает то, что удалось."""
     collected = []
     consecutive_failures = 0
     rate_limit_hits = 0
@@ -339,7 +226,7 @@ def fetch_from_api(url: str, param_fn, target: int) -> list[str]:
     while len(collected) < target and attempts < MAX_ATTEMPTS_PER_API:
         attempts += 1
         params = param_fn()
-        print(f"  [>] {url.split('/')[2]}: port={params.get('warpPort', 'default')}, mode={params.get('mode', 'yota')}")
+        print(f"  [>] {url.split('/')[2]}: port={params.get('warpPort', '-')}, mode={params.get('mode', 'yota')}")
         texts, err = request_api(url, params, rate_limit_hits)
 
         if texts is None:
@@ -347,13 +234,13 @@ def fetch_from_api(url: str, param_fn, target: int) -> list[str]:
                 rate_limit_hits += 1
                 print(f"  [~] Rate limit {rate_limit_hits}/{MAX_RATE_LIMIT_HITS}")
                 if rate_limit_hits >= MAX_RATE_LIMIT_HITS:
-                    print(f"  [x] Лимит 429 исчерпан, прекращаем опрос этого API")
+                    print(f"  [x] Лимит 429 исчерпан — прекращаем опрос")
                     return collected
                 continue
             consecutive_failures += 1
             print(f"  [~] Неудача {consecutive_failures}/{MAX_CONSECUTIVE_FAILURES}")
             if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-                print(f"  [x] Слишком много неудач, прекращаем опрос этого API")
+                print(f"  [x] Слишком много неудач — прекращаем опрос")
                 return collected
             time.sleep(RETRY_DELAY)
             continue
@@ -368,9 +255,8 @@ def fetch_from_api(url: str, param_fn, target: int) -> list[str]:
     return collected
 
 
-# ==================== СБОРКА ====================
 def fetch_all() -> list[str]:
-    """Опрашивает ОБА сервиса как равноправные очереди, каждый со своей целью."""
+    """Опрашивает оба сервиса независимо, каждый со своей целью."""
     services = [
         (API_AWG, params_awgconfig, TARGET_AWG, "awgconfig.com"),
         (API_YOTA, params_yota, TARGET_YOTA, "yota-warp"),
@@ -384,21 +270,10 @@ def fetch_all() -> list[str]:
 
     if not all_texts:
         raise SystemExit("Ни один API не дал конфигов.")
-
-    # Дедупликация по (приватный ключ + endpoint)
-    seen = set()
-    unique = []
-    for t in all_texts:
-        iface, peer = parse_conf(t)
-        key = (iface.get("privatekey", "").strip(), peer.get("endpoint", "").strip())
-        if key[0] and key in seen:
-            continue
-        seen.add(key)
-        unique.append(t)
-    print(f"[*] После дедупликации: {len(unique)} из {len(all_texts)}")
-    return unique
+    return all_texts
 
 
+# ==================== ЗАПИСЬ ФАЙЛОВ ====================
 def build_json_container(texts: list[str]) -> dict | None:
     servers = []
     for t in texts:
@@ -411,38 +286,21 @@ def build_json_container(texts: list[str]) -> dict | None:
 
 
 def write_outputs(texts: list[str]) -> None:
-    # Строгая валидация с подсчётом причин отказа
-    valid, rejected = [], Counter()
-    for t in texts:
-        ok, reason = validate_config(t)
-        if ok:
-            valid.append(t)
-        else:
-            key = reason.split("(")[0]
-            rejected[key] += 1
-    print(f"[*] Валидных: {len(valid)}, отклонено: {sum(rejected.values())}")
-    if rejected:
-        print(f"[*] Причины отказа: {dict(rejected)}")
+    # Минимальная защита от совсем пустых конфигов
+    texts = [t for t in texts if "[Interface]" in t and "[Peer]" in t]
+    print(f"[*] Конфигов к записи: {len(texts)}")
 
-    if not valid:
-        raise SystemExit("Не осталось валидных конфигов после фильтрации.")
-
-    # Ссылки awg://
-    links = [link for link in (conf_to_awg_link(t) for t in valid) if link]
-    # Дополнительный предохранитель: каждая ссылка должна быть не короче 56 символов
-    links = [link for link in links if len(link) >= 56]
+    links = [link for link in (conf_to_awg_link(t) for t in texts) if link]
     with open(LINKS_FILE, "w", encoding="utf-8") as f:
         f.write("\n".join(links))
     print(f"[✓] {len(links)} ссылок в {LINKS_FILE}")
 
-    # ZIP
     with zipfile.ZipFile(ZIP_FILE, "w", zipfile.ZIP_DEFLATED) as z:
-        for i, t in enumerate(valid, 1):
+        for i, t in enumerate(texts, 1):
             z.writestr(f"warp-awg-{i}.conf", t)
-    print(f"[✓] {len(valid)} .conf в {ZIP_FILE}")
+    print(f"[✓] {len(texts)} .conf в {ZIP_FILE}")
 
-    # JSON-контейнер
-    container = build_json_container(valid)
+    container = build_json_container(texts)
     if container:
         with open(CONTAINER_FILE, "w", encoding="utf-8") as f:
             json.dump(container, f, ensure_ascii=False, indent=2)
@@ -452,7 +310,7 @@ def write_outputs(texts: list[str]) -> None:
 # ==================== MAIN ====================
 def main():
     texts = fetch_all()
-    print(f"[*] Итого .conf до валидации: {len(texts)}")
+    print(f"[*] Итого .conf: {len(texts)}")
     write_outputs(texts)
 
 
