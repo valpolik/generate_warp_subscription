@@ -25,8 +25,7 @@ import zipfile
 
 # ==================== КОНФИГУРАЦИЯ ====================
 API_BASE = "https://awgconfig.com/api/warp"
-# FALLBACK_API_BASE = "https://yota-warp-self.vercel.app/api/generate"
-FALLBACK_API_BASE = "https://awgconfig.com/api/warp"
+FALLBACK_API_BASE = "https://yota-warp-self.vercel.app/api/generate"
 
 TARGET_TOTAL = 50            # итоговое число конфигов (с запасом на дубли)
 COUNT_PER_REQUEST = 3        # максимум для awgconfig.com
